@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#05000f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>Bouncing Ball</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#05000f;
+    touch-action:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
+  canvas { display:block; touch-action:none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+const NEON = [[0,255,255],[255,0,255],[0,255,100],[255,100,0],[150,0,255],[255,255,0],[0,150,255],[255,0,100]];
+const TEXT_COLOR = '#00ffff';
+const BUTTON_COLOR = '#00ffc8';
+const BUTTON_TEXT = '#000000';
+const COIN_COLOR = '#ffd700';
+
+const SKINS = [
+  {name:'Классика',      color:[255,50,100],  price:0},
+  {name:'Неон',          color:[0,255,200],   price:20},
+  {name:'Огонь',         color:[255,100,0],   price:40},
+  {name:'Лёд',           color:[100,200,255], price:60},
+  {name:'Золото',        color:[255,215,0],   price:100},
+  {name:'Магия',         color:[200,0,255],   price:140},
+  {name:'Изумруд',       color:[0,200,100],   price:180},
+  {name:'Рубин',         color:[200,0,50],    price:220},
+  {name:'Сапфир',        color:[0,100,255],   price:260},
+  {name:'Аметист',       color:[150,0,200],   price:300},
+  {name:'Плазма',        color:[255,0,200],   price:350},
+  {name:'Космос',        color:[80,0,150],    price:400},
+  {name:'Лава',          color:[255,60,0],    price:450},
+  {name:'Мята',          color:[100,255,180], price:500},
+  {name:'Закат',         color:[255,120,50],  price:550},
+  {name:'Океан',         color:[0,180,255],   price:600},
+  {name:'Роза',          color:[255,100,150], price:650},
+  {name:'Лайм',          color:[180,255,0],   price:700},
+  {name:'Индиго',        color:[75,0,130],    price:750},
+  {name:'Коралл',        color:[255,127,80],  price:800},
+  {name:'Бирюза',        color:[64,224,208],  price:850},
+  {name:'Вишня',         color:[180,0,60],    price:900},
+  {name:'Ультрафиолет',  color:[140,0,255],   price:950},
+  {name:'Звезда',        color:[255,255,200], price:1000}
+];
+
+// ---------- сохранение ----------
+const SAVE_KEY = 'bouncing_ball_save';
+let saveData = {coins:0, owned_balls:[0], selected_ball:0};
+try {
+  const s = localStorage.getItem(SAVE_KEY);
+  if (s) Object.assign(saveData, JSON.parse(s));
+} catch(e) {}
+function saveGame() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(saveData)); } catch(e) {}
+}
+
+// ---------- состояние ----------
+let W=0, H=0, CX=0, CY=0;
+let state = 'menu';
+let allBroken = false;
+let particles = [], shards = [], shockwaves = [];
+let pressed = false;
+let shopScroll = 0, shopMaxScroll = 0;
+let noticeUntil = 0;
+let buttons = {};
+let df = 1;
+
+let numRings = 10;
+let rings = [];
+let rotationDirection = 1;
+const BASE_ROT = 0.014;
+let ringLayout = {baseRadius:0, gap:0, thickness:8, maxRadius:0};
+
+let ballX=0, ballY=0, ballVX=0, ballVY=0, ballRadius=20, ballSpeed=10;
+
+// ---------- утилиты ----------
+function rgb(c){ return 'rgb('+c[0]+','+c[1]+','+c[2]+')'; }
+function rgba(c,a){ return 'rgba('+c[0]+','+c[1]+','+c[2]+','+a+')'; }
+function lighten(c,f){ return c.map(function(v){ return Math.round(v + (255-v)*f); }); }
+function darken(c,f){ return c.map(function(v){ return Math.round(v*f); }); }
+function angDiff(a,b){
+  let d = (a-b) % (2*Math.PI);
+  if (d >  Math.PI) d -= 2*Math.PI;
+  if (d < -Math.PI) d += 2*Math.PI;
+  return Math.abs(d);
+}
+function roundRect(x,y,w,h,r){
+  r = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+
+// ---------- раскладка ----------
+function computeLayout(){
+  const margin = Math.floor(Math.min(W,H) * 0.06);
+  const maxR = Math.floor(Math.min(W,H)/2 - margin);
+  const baseR = Math.floor(maxR * 0.25);
+  const gap = numRings > 1 ? (maxR - baseR) / (numRings - 1) : 0;
+  ringLayout = {baseRadius:baseR, gap:gap, thickness:Math.max(5, Math.floor(maxR*0.02)), maxRadius:maxR};
+}
+
+function createRings(){
+  rings = [];
+  computeLayout();
+  for (let i = 0; i < numRings; i++) {
+    rings.push({
+      index: i,
+      radius: Math.floor(ringLayout.baseRadius + i*ringLayout.gap),
+      holeAngle: Math.random()*2*Math.PI,
+      holeWidth: (70 + Math.floor(Math.random()*41)) * Math.PI/180,
+      rotation: 0,
+      alive: true,
+      color: NEON[i % NEON.length],
+      speedMult: 1 + i*0.06
+    });
+  }
+}
+
+function layoutButtons(){
+  const bw = Math.floor(W*0.7), bh = Math.floor(H*0.09), gap = 20;
+  function R(x,y,w,h){ return {x:x, y:y, w:w, h:h}; }
+  buttons.start   = R(CX-bw/2, CY + H*0.05,               bw, bh);
+  buttons.shop    = R(CX-bw/2, CY + H*0.05 + (bh+gap),    bw, bh);
+  buttons.full    = R(CX-bw/2, CY + H*0.05 + (bh+gap)*2,  bw, bh);
+  buttons.restart = R(CX-bw/2, CY + H*0.02,               bw, bh);
+  buttons.menu    = R(CX-bw/2, CY + H*0.02 + (bh+gap),    bw, bh);
+  buttons.back    = R(W*0.03,  H*0.03, W*0.2, H*0.06);
+}
+
+function cardRect(i){
+  const cw = Math.floor(W*0.42), ch = Math.floor(H*0.1);
+  const gx = Math.floor(W*0.04), gy = Math.floor(H*0.02);
+  const sx = Math.floor(W*0.03), sy = Math.floor(H*0.12);
+  const col = i % 2, row = Math.floor(i/2);
+  return {x: sx + col*(cw+gx), y: sy + row*(ch+gy) - shopScroll, w:cw, h:ch, baseY: sy + row*(ch+gy)};
+}
+
+function clampShopScroll(){
+  const ch = Math.floor(H*0.1), gy = Math.floor(H*0.02), sy = Math.floor(H*0.12);
+  const rows = Math.ceil(SKINS.length/2);
+  shopMaxScroll = Math.max(0, sy + rows*(ch+gy) - H*0.98);
+  shopScroll = Math.max(0, Math.min(shopMaxScroll, shopScroll));
+}
+
+function resize(){
+  const oldMax = ringLayout.maxRadius;
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  CX = Math.floor(W/2); CY = Math.floor(H/2);
+  ballRadius = Math.max(10, Math.floor(Math.min(W,H)*0.03));
+  ballSpeed = Math.max(4, Math.min(W,H)*0.015);
+  computeLayout();
+  if (oldMax > 0) {
+    const k = ringLayout.maxRadius / oldMax;
+    for (const r of rings) r.radius = Math.floor(r.radius * k);
+  }
+  layoutButtons();
+  clampShopScroll();
+}
+
+// ---------- игровые действия ----------
+function resetBall(){
+  ballX = CX; ballY = CY;
+  const a = Math.random()*2*Math.PI;
+  ballVX = ballSpeed*Math.cos(a);
+  ballVY = ballSpeed*Math.sin(a);
+}
+function resetGame(){
+  numRings = 14;
+  createRings();
+  resetBall();
+  allBroken = false;
+  rotationDirection = 1;
+  particles = []; shards = []; shockwaves = [];
+}
+
+// ---------- эффекты ----------
+function spawnParticles(x,y,color,n){
+  for (let k = 0; k < n; k++) {
+    const a = Math.random()*2*Math.PI, spd = 2 + Math.random()*10;
+    particles.push({x:x, y:y, vx:spd*Math.cos(a), vy:spd*Math.sin(a),
+      life: 25 + Math.floor(Math.random()*31), maxLife:55, color:color,
+      size: 1.5 + Math.random()*2.5});
+  }
+}
+function spawnShards(ring){
+  const r = ring.radius, t = ringLayout.thickness;
+  const hs = ring.holeAngle + ring.rotation - ring.holeWidth/2;
+  const he = ring.holeAngle + ring.rotation + ring.holeWidth/2;
+  const start = he, end = hs + 2*Math.PI, n = 14;
+  for (let i = 0; i < n; i++) {
+    const a1 = start + (end-start)*(i/n), a2 = start + (end-start)*((i+1)/n);
+    const x1 = CX + r*Math.cos(a1), y1 = CY + r*Math.sin(a1);
+    const x2 = CX + r*Math.cos(a2), y2 = CY + r*Math.sin(a2);
+    const mx = (x1+x2)/2, my = (y1+y2)/2;
+    const dx = mx-CX, dy = my-CY, dist = Math.hypot(dx,dy) || 1;
+    const spd = 2 + Math.random()*4;
+    shards.push({x1:x1, y1:y1, x2:x2, y2:y2,
+      vx: dx/dist*spd + (Math.random()*2-1), vy: dy/dist*spd + (Math.random()*2-1),
+      rot:0, vr: Math.random()*0.2 - 0.1, life:60, maxLife:60,
+      color: ring.color, cx:mx, cy:my, thickness:t});
+  }
+}
+function spawnShockwave(x,y,color){
+  shockwaves.push({x:x, y:y, r:5, maxR:120, life:20, maxLife:20, color:color});
+}
+
+// ---------- физика ----------
+function ringCollide(ring){
+  const dist = Math.hypot(ballX-CX, ballY-CY);
+  const r = ring.radius, t = ringLayout.thickness;
+  const inner = r - t/2 - ballRadius;
+  const outer = r + t/2 + ballRadius;
+  if (inner < dist && dist < outer) {
+    const ballAngle = Math.atan2(ballY-CY, ballX-CX);
+    const holeCenter = ring.holeAngle + ring.rotation;
+    const diff = angDiff(ballAngle, holeCenter);
+    const radialV = ballVX*Math.cos(ballAngle) + ballVY*Math.sin(ballAngle);
+    const movingOut = radialV > 0;
+    const tol = 10*Math.PI/180;
+    if (diff > ring.holeWidth/2 + tol) {
+      const nx = Math.cos(ballAngle), ny = Math.sin(ballAngle);
+      const dot = ballVX*nx + ballVY*ny;
+      ballVX -= 2*dot*nx;
+      ballVY -= 2*dot*ny;
+      const target = dist < r ? r - t/2 - ballRadius - 0.5 : r + t/2 + ballRadius + 0.5;
+      const push = target - dist;
+      ballX += nx*push;
+      ballY += ny*push;
+      saveData.coins += 1 + Math.floor(ring.index/2);
+    } else if (movingOut) {
+      ring.alive = false;
+      spawnParticles(ballX, ballY, ring.color, 50);
+      spawnShards(ring);
+      spawnShockwave(ballX, ballY, ring.color);
+      rotationDirection *= -1;
+      saveData.coins += 5 + ring.index;
+    }
+  }
+}
+
+function update(){
+  if (state !== 'game' || allBroken) return;
+  const mult = pressed ? 2.5 : 1;
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(ballVX), Math.abs(ballVY)) * mult * df / 4));
+  for (let s = 0; s < steps; s++) {
+    ballX += ballVX * mult * df / steps;
+    ballY += ballVY * mult * df / steps;
+    for (const ring of rings) if (ring.alive) ringCollide(ring);
+  }
+  for (const ring of rings) {
+    if (ring.alive) ring.rotation += rotationDirection * BASE_ROT * ring.speedMult * mult * df;
+  }
+  for (let i = particles.length-1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx*df*mult; p.y += p.vy*df*mult;
+    p.vx *= Math.pow(0.97, df); p.vy *= Math.pow(0.97, df);
+    p.life -= df;
+    if (p.life <= 0) particles.splice(i,1);
+  }
+  for (let i = shards.length-1; i >= 0; i--) {
+    const s = shards[i];
+    s.x1 += s.vx*df*mult; s.y1 += s.vy*df*mult;
+    s.x2 += s.vx*df*mult; s.y2 += s.vy*df*mult;
+    s.rot += s.vr*df; s.life -= df;
+    if (s.life <= 0) shards.splice(i,1);
+  }
+  for (let i = shockwaves.length-1; i >= 0; i--) {
+    const w = shockwaves[i];
+    w.r += 6*df*mult; w.life -= df;
+    if (w.life <= 0 || w.r > w.maxR) shockwaves.splice(i,1);
+  }
+  if (!rings.some(function(r){return r.alive;})) { allBroken = true; saveGame(); }
+  if (Math.hypot(ballX-CX, ballY-CY) > Math.max(W,H)) resetBall();
+}
+
+// ---------- отрисовка ----------
+function drawRing(ring){
+  if (!ring.alive) return;
+  const r = ring.radius, t = ringLayout.thickness;
+  const fade = 8*Math.PI/180;
+  const start = ring.holeAngle + ring.rotation + ring.holeWidth/2 + fade;
+  const end   = ring.holeAngle + ring.rotation - ring.holeWidth/2 - fade + 2*Math.PI;
+  const steps = 100;
+  ctx.lineCap = 'round';
+  const passes = [[4,0.2],[2,0.45],[1,1]];
+  for (const pm of passes) {
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const a = start + (end-start)*(i/steps);
+      const x = CX + r*Math.cos(a), y = CY + r*Math.sin(a);
+      if (i === 0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    }
+    ctx.lineWidth = t*pm[0];
+    ctx.strokeStyle = rgba(ring.color, pm[1]);
+    ctx.stroke();
+  }
+  for (const a of [start, end]) {
+    ctx.beginPath();
+    ctx.arc(CX + r*Math.cos(a), CY + r*Math.sin(a), t/2, 0, 2*Math.PI);
+    ctx.fillStyle = rgb(ring.color);
+    ctx.fill();
+  }
+}
+
+function drawBall(x,y,r,color){
+  let g = ctx.createRadialGradient(x+3, y+5, r*0.2, x+3, y+5, r*1.8);
+  g.addColorStop(0, 'rgba(0,0,0,0.35)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x+3, y+5, r*1.8, 0, 2*Math.PI); ctx.fill();
+
+  const lx = x - r*0.3, ly = y - r*0.3;
+  g = ctx.createRadialGradient(lx, ly, r*0.1, x, y, r*1.3);
+  g.addColorStop(0, rgb(lighten(color, 0.7)));
+  g.addColorStop(0.5, rgb(color));
+  g.addColorStop(1, rgb(darken(color, 0.55)));
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 2*Math.PI); ctx.fill();
+
+  g = ctx.createRadialGradient(x-r*0.35, y-r*0.35, 0, x-r*0.35, y-r*0.35, r*0.45);
+  g.addColorStop(0, 'rgba(255,255,255,0.95)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x-r*0.35, y-r*0.35, r*0.45, 0, 2*Math.PI); ctx.fill();
+}
+
+function rotPoint(px,py,ang,ox,oy){
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  return [ox + (px-ox)*ca - (py-oy)*sa, oy + (px-ox)*sa + (py-oy)*ca];
+}
+
+function drawButton(b, text, fs){
+  ctx.fillStyle = BUTTON_COLOR;
+  roundRect(b.x, b.y, b.w, b.h, 15);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3;
+  roundRect(b.x, b.y, b.w, b.h, 15);
+  ctx.stroke();
+  ctx.fillStyle = BUTTON_TEXT;
+  ctx.font = 'bold ' + fs + 'px Arial';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, b.x + b.w/2, b.y + b.h/2);
+}
+
+function drawGlowText(text, x, y, font, color, glow){
+  ctx.font = font;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = glow;
+  ctx.fillText(text, x+3, y+3);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+}
+
+function render(){
+  ctx.fillStyle = '#05000f';
+  ctx.fillRect(0,0,W,H);
+
+  if (state === 'menu') {
+    const fTitle = 'bold ' + Math.max(40, Math.floor(W/12)) + 'px Arial';
+    drawGlowText('Bouncing Ball', CX, Math.floor(H*0.25), fTitle, TEXT_COLOR, '#006464');
+
+    ctx.font = Math.max(18, Math.floor(W/45)) + 'px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COIN_COLOR;
+    ctx.fillText('Монеты: ' + saveData.coins, CX, Math.floor(H*0.25) + Math.max(40, Math.floor(W/12)) + 14);
+
+    const fs = Math.max(26, Math.floor(W/22));
+    drawButton(buttons.start, 'Начать', fs);
+    drawButton(buttons.shop, 'Магазин', fs);
+    if (document.fullscreenEnabled) drawButton(buttons.full, 'На весь экран', fs);
+  }
+
+  else if (state === 'shop') {
+    drawGlowText('Магазин шариков', CX, Math.floor(H*0.03),
+      'bold ' + Math.max(22, Math.floor(W/35)) + 'px Arial', TEXT_COLOR, '#006464');
+
+    ctx.font = Math.max(18, Math.floor(W/45)) + 'px Arial';
+    ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+    ctx.fillStyle = COIN_COLOR;
+    ctx.fillText('Монеты: ' + saveData.coins, W - 20, Math.floor(H*0.03));
+
+    if (performance.now() < noticeUntil) {
+      ctx.font = Math.max(18, Math.floor(W/40)) + 'px Arial';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillStyle = '#ff5050';
+      ctx.fillText('Не хватает монет', CX, Math.floor(H*0.03));
+    }
+
+    drawButton(buttons.back, 'Назад', Math.max(18, Math.floor(W/45)));
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, Math.floor(H*0.115), W, H);
+    ctx.clip();
+
+    const fsCard = Math.max(18, Math.floor(W/45));
+    for (let i = 0; i < SKINS.length; i++) {
+      const c = cardRect(i);
+      if (c.y + c.h < H*0.115 || c.y > H) continue;
+      const skin = SKINS[i];
+      const owned = saveData.owned_balls.indexOf(i) !== -1;
+      const selected = saveData.selected_ball === i;
+
+      ctx.fillStyle = selected ? 'rgb(40,80,80)' : 'rgb(30,30,50)';
+      roundRect(c.x, c.y, c.w, c.h, 10);
+      ctx.fill();
+      ctx.strokeStyle = selected ? '#00ffc8' : 'rgb(100,100,150)';
+      ctx.lineWidth = 2;
+      roundRect(c.x, c.y, c.w, c.h, 10);
+      ctx.stroke();
+
+      const miniR = Math.floor(c.h/3);
+      const miniX = c.x + miniR + 10;
+      const miniY = c.y + c.h/2;
+      drawBall(miniX, miniY, miniR, skin.color);
+
+      ctx.font = fsCard + 'px Arial';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(skin.name, miniX + miniR + 15, c.y + 8);
+
+      let status, col;
+      if (selected) { status = 'ВЫБРАН'; col = '#00ff64'; }
+      else if (owned) { status = 'Куплен'; col = 'rgb(150,150,255)'; }
+      else { status = skin.price + ' монет'; col = COIN_COLOR; }
+      ctx.fillStyle = col;
+      ctx.fillText(status, miniX + miniR + 15, c.y + c.h - fsCard - 8);
+    }
+    ctx.restore();
+  }
+
+  else { // game
+    for (const ring of rings) drawRing(ring);
+
+    for (const s of shards) {
+      const alpha = Math.max(0, s.life / s.maxLife);
+      ctx.strokeStyle = rgba(s.color, alpha);
+      ctx.lineWidth = s.thickness;
+      const p1 = rotPoint(s.x1, s.y1, s.rot, s.cx, s.cy);
+      const p2 = rotPoint(s.x2, s.y2, s.rot, s.cx, s.cy);
+      ctx.beginPath();
+      ctx.moveTo(p1[0], p1[1]);
+      ctx.lineTo(p2[0], p2[1]);
+      ctx.stroke();
+    }
+
+    for (const w of shockwaves) {
+      const alpha = w.life / w.maxLife;
+      ctx.strokeStyle = rgba(w.color, alpha*0.5);
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, w.r, 0, 2*Math.PI);
+      ctx.stroke();
+    }
+
+    for (const p of particles) {
+      const alpha = p.life / p.maxLife;
+      ctx.fillStyle = rgba(p.color.map(function(c){ return Math.min(255, Math.round(c*alpha + 50)); }), alpha);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(1, p.size*alpha), 0, 2*Math.PI);
+      ctx.fill();
+    }
+
+    drawBall(ballX, ballY, ballRadius, SKINS[saveData.selected_ball].color);
+
+    drawGlowText('Horosheeii', CX, 20,
+      'bold ' + Math.max(22, Math.floor(W/35)) + 'px Arial', TEXT_COLOR, '#006464');
+
+    if (allBroken) {
+      const fs = Math.max(26, Math.floor(W/22));
+      drawButton(buttons.restart, 'Играть снова', fs);
+      drawButton(buttons.menu, 'Меню', fs);
+    }
+  }
+}
+
+// ---------- ввод ----------
+let pointerStart = null;
+
+function hit(b, x, y){
+  return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+}
+
+canvas.addEventListener('pointerdown', function(e){
+  e.preventDefault();
+  if (canvas.setPointerCapture) try { canvas.setPointerCapture(e.pointerId); } catch(err) {}
+  const mx = e.clientX, my = e.clientY;
+  pointerStart = {x:mx, y:my, scrollStartY:my, consumed:false, scrolled:false};
+
+  if (state === 'menu') {
+    if (hit(buttons.start, mx, my)) { resetGame(); state = 'game'; pointerStart.consumed = true; }
+    else if (hit(buttons.shop, mx, my)) { shopScroll = 0; state = 'shop'; pointerStart.consumed = true; }
+    else if (document.fullscreenEnabled && hit(buttons.full, mx, my)) {
+      if (!document.fullscreenElement) {
+        if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+      } else if (document.exitFullscreen) document.exitFullscreen();
+      pointerStart.consumed = true;
+    }
+  }
+  else if (state === 'shop') {
+    if (hit(buttons.back, mx, my)) { state = 'menu'; pointerStart.consumed = true; }
+  }
+  else if (state === 'game') {
+    if (allBroken) {
+      if (hit(buttons.restart, mx, my)) { resetGame(); pointerStart.consumed = true; }
+      else if (hit(buttons.menu, mx, my)) { state = 'menu'; pointerStart.consumed = true; }
+    } else {
+      pressed = true;
+    }
+  }
+});
+
+canvas.addEventListener('pointermove', function(e){
+  if (pointerStart && state === 'shop') {
+    const total = e.clientY - pointerStart.scrollStartY;
+    if (Math.abs(total) > 12) pointerStart.scrolled = true;
+    if (pointerStart.scrolled) {
+      const dy = e.clientY - pointerStart.y;
+      shopScroll = Math.max(0, Math.min(shopMaxScroll, shopScroll - dy));
+      pointerStart.y = e.clientY;
+    }
+  }
+});
+
+function endPointer(e){
+  const wasTap = pointerStart && !pointerStart.consumed && !pointerStart.scrolled &&
+                 Math.hypot(e.clientX - pointerStart.x, e.clientY - pointerStart.y) < 10;
+  pointerStart = null;
+  if (state === 'shop' && wasTap) {
+    const mx = e.clientX, my = e.clientY;
+    if (hit(buttons.back, mx, my)) return;
+    for (let i = 0; i < SKINS.length; i++) {
+      const c = cardRect(i);
+      if (mx >= c.x && mx <= c.x + c.w && my >= c.y && my <= c.y + c.h) {
+        if (saveData.owned_balls.indexOf(i) !== -1) {
+          saveData.selected_ball = i;
+          saveGame();
+        } else if (saveData.coins >= SKINS[i].price) {
+          saveData.coins -= SKINS[i].price;
+          saveData.owned_balls.push(i);
+          saveData.selected_ball = i;
+          saveGame();
+        } else {
+          noticeUntil = performance.now() + 1500;
+        }
+        break;
+      }
+    }
+  }
+  if (state === 'game') pressed = false;
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', function(){ pointerStart = null; pressed = false; });
+canvas.addEventListener('contextmenu', function(e){ e.preventDefault(); });
+window.addEventListener('keydown', function(e){ if (e.key === 'Escape') saveGame(); });
+
+// ---------- манифест для «Добавить на главный экран» ----------
+try {
+  const svgIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="%2305000f"/><circle cx="256" cy="256" r="150" fill="%23ff3264"/><circle cx="205" cy="205" r="55" fill="%23ffffff" opacity="0.85"/></svg>';
+  const manifest = {
+    name: 'Bouncing Ball',
+    short_name: 'Bouncing Ball',
+    display: 'fullscreen',
+    orientation: 'any',
+    background_color: '#05000f',
+    theme_color: '#05000f',
+    start_url: location.href.split('#')[0],
+    icons: [{src: 'data:image/svg+xml,' + svgIcon, sizes: 'any', type: 'image/svg+xml'}]
+  };
+  const blob = new Blob([JSON.stringify(manifest)], {type: 'application/manifest+json'});
+  const link = document.createElement('link');
+  link.rel = 'manifest';
+  link.href = URL.createObjectURL(blob);
+  document.head.appendChild(link);
+} catch(e) {}
+
+// ---------- цикл ----------
+resize();
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', function(){ setTimeout(resize, 100); });
+createRings();
+resetBall();
+
+let last = performance.now();
+requestAnimationFrame(function frame(now){
+  const dt = Math.min(50, now - last);
+  last = now;
+  df = dt / 16.667;
+  update();
+  render();
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>
